@@ -255,6 +255,20 @@ def import_v8i_into_starter(starter, v8i_paths):
         for path in normalized_paths
     }
 
+    # Сохраняем локальные базы и их расположение перед пересборкой корней V8I.
+    local_bases = []
+
+    def collect_local(nodes, path):
+        for node in nodes:
+            if node.get("type") == "group":
+                collect_local(node.get("children", []), path + [node["name"]])
+            elif node.get("type") == "base" and not node.get("source_v8i"):
+                local_bases.append((path, copy.deepcopy(node)))
+
+    for group in starter["groups"]:
+        if group.get("type") == "group" and group.get("name") in root_names:
+            collect_local(group.get("children", []), [group["name"]])
+
     starter["groups"] = [
         group for group in starter.get("groups", [])
         if not (
@@ -309,6 +323,32 @@ def import_v8i_into_starter(starter, v8i_paths):
             read_count += 1
 
         starter["groups"].append(root_group)
+
+    # Локальная запись остаётся в выбранной группе даже после повторного импорта.
+    def same_base(left, right):
+        return (bool(left.get("id")) and left.get("id") == right.get("id")) or (
+            left.get("name") == right.get("name")
+            and normalize_connect_key(left.get("connect")) == normalize_connect_key(right.get("connect"))
+        )
+
+    def remove_matching(nodes, base):
+        for node in list(nodes):
+            if node.get("type") == "group":
+                remove_matching(node.get("children", []), base)
+            elif node.get("type") == "base" and same_base(node, base):
+                nodes.remove(node)
+
+    for path, base in local_bases:
+        # Локальная запись имеет приоритет над повторно импортированной копией.
+        remove_matching(starter["groups"], base)
+        current = starter["groups"]
+        for name in path:
+            group = next((g for g in current if g.get("type") == "group" and g.get("name") == name), None)
+            if group is None:
+                group = {"type": "group", "name": name, "children": []}
+                current.append(group)
+            current = group.setdefault("children", [])
+        current.append(base)
 
     return read_count
 
