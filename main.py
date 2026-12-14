@@ -1,4 +1,3 @@
-
 import ctypes
 import datetime
 import re
@@ -2375,18 +2374,36 @@ def move_selected_nodes():
         target_id = ensure_id(target_group)
 
         moved = []
+        moved_ids = set()
+        groups = starter.get("groups", [])
 
         for item in movable:
             item_id = ensure_id(item)
+            if item.get("type") == "base":
+                canonical = find_base_in_starter(
+                    item.get("name"), item.get("connect"), item_id
+                )
+                if canonical is not None:
+                    item_id = ensure_id(canonical)
+            if item_id in moved_ids:
+                continue
 
             if item.get("type") == "group":
                 if item_id == target_id or is_descendant_group(item, target_id):
                     continue
 
-            removed = remove_node_by_id(starter.get("groups", []), item_id)
+            removed = remove_node_by_id(groups, item_id)
 
-            if removed:
+            if removed is None and item.get("type") == "base" and canonical is None:
+                # Избранное может содержать единственную сохранившуюся копию базы.
+                import copy
+                removed = copy.deepcopy(item)
+                removed.pop("source_v8i", None)
+
+            if removed is not None:
                 moved.append(removed)
+                moved_ids.add(item_id)
+                moved_ids.add(ensure_id(item))
 
         target_group.setdefault("children", []).extend(moved)
 
