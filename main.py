@@ -1,3 +1,4 @@
+
 import ctypes
 import datetime
 import re
@@ -476,6 +477,14 @@ btn_command_delete = ttk.Button(
 )
 btn_command_delete.pack(side="left", padx=2)
 
+btn_command_launch = ttk.Button(
+    commands_toolbar,
+    text="Запустить",
+    command=lambda: launch_selected_command(),
+    state="disabled"
+)
+btn_command_launch.pack(side="left", padx=2)
+
 # Дерево команд
 commands_tree = ttk.Treeview(
     commands_tab,
@@ -577,6 +586,8 @@ def copy_to_clipboard(text):
 
 
 def get_selected_base():
+    if commands_tab_is_active():
+        return None
     selected = tree.focus()
     if not selected:
         return None
@@ -707,6 +718,9 @@ def load_column_widths():
         tree.column("size", width=widths["size"])
 
 def update_status():
+    if main_notebook.select() != str(bases_tab):
+        return
+    status_cmd_var.set("")
     selected = tree.focus()
 
     if not selected or selected not in tree_nodes:
@@ -1065,6 +1079,8 @@ except Exception as e:
 
 def create_launch_button(master, row, label, mode):
     def open_menu(event):
+        if commands_tab_is_active():
+            return "break"
         menu.tk_popup(event.x_root, event.y_root)
 
     btn = ttk.Button(
@@ -1103,8 +1119,10 @@ def create_launch_button(master, row, label, mode):
     return btn, arrow
 
 
-create_launch_button(menu_bar, 0, "1С:Предприятие", "enterprise")
-create_launch_button(menu_bar, 1, "Конфигуратор", "configurator")
+base_launch_buttons = (
+    *create_launch_button(menu_bar, 0, "1С:Предприятие", "enterprise"),
+    *create_launch_button(menu_bar, 1, "Конфигуратор", "configurator")
+)
 
 btn_starter = ttk.Button(
     menu_bar,
@@ -1332,8 +1350,14 @@ def history_tab_is_active():
     return main_notebook.select() == str(history_tab)
 
 
+def commands_tab_is_active():
+    return main_notebook.select() == str(commands_tab)
+
+
 def get_launch_context():
     """Возвращает текущую базу и, если нужно, выбранную запись истории."""
+    if commands_tab_is_active():
+        return None, None
     if history_tab_is_active():
         history_entry = get_selected_history_entry()
 
@@ -1370,6 +1394,8 @@ def get_launch_context():
 
 
 def update_history_status():
+    if not history_tab_is_active():
+        return
     entry = get_selected_history_entry()
 
     if not entry:
@@ -1392,10 +1418,50 @@ def update_history_status():
         client.set(client_value)
 
 
+def get_selected_command():
+    selection = commands_tree.selection()
+    item = commands_nodes.get(selection[0]) if selection else None
+    return item if item and item.get("type") == "command" else None
+
+
+def build_command_text(item):
+    command = item.get("command", "").strip()
+    if not command:
+        return ""
+    if item.get("command_type", "").strip() == "url" or command.lower().startswith(("http://", "https://")):
+        return command
+    parameters = item.get("parameters", "").strip()
+    return f'"{command}"' + (f" {parameters}" if parameters else "")
+
+
+def update_command_status(event=None):
+    if not commands_tab_is_active():
+        return
+    item = get_selected_command()
+    status_name_var.set(item.get("name", "") if item else "")
+    status_connect_var.set(item.get("command", "") if item else "")
+    status_cmd_var.set(build_command_text(item) if item else "")
+    btn_command_launch.configure(state="normal" if item else "disabled")
+
+
 def update_active_tab_status(event=None):
-    if history_tab_is_active():
+    if event is not None and event.widget != main_notebook:
+        return
+    is_commands = commands_tab_is_active()
+    for button in base_launch_buttons:
+        button.configure(state="disabled" if is_commands else "normal")
+    btn_copy_connect.configure(state="disabled" if is_commands else "normal")
+    for widget in param_frame.winfo_children():
+        if isinstance(widget, ttk.Combobox):
+            widget.configure(state="disabled" if is_commands else "readonly")
+    if is_commands:
+        commands_tree.focus_set()
+        update_command_status()
+    elif history_tab_is_active():
+        history_tree.focus_set()
         update_history_status()
-    elif main_notebook.select() == str(bases_tab):
+    else:
+        tree.focus_set()
         update_status()
 
 
@@ -3188,9 +3254,12 @@ def launch_selected_base(mode="enterprise", extra_params="", run_as_admin=False,
             selected_interface,
             selected_client
         )
+        actual_version = os.path.basename(
+            os.path.dirname(os.path.dirname(exe_path))
+        )
         add_launch_history_entry(
             base,
-            version,
+            actual_version,
             selected_interface,
             selected_client,
             mode
@@ -3225,15 +3294,12 @@ def launch_selected_base(mode="enterprise", extra_params="", run_as_admin=False,
         messagebox.showerror("Ошибка запуска", str(e))
 
 def launch_selected_command():
-    selected = commands_tree.focus()
-
-    if not selected or selected not in commands_nodes:
+    if not commands_tab_is_active():
         return
-
-    item = commands_nodes[selected]
-
-    if item.get("type") != "command":
+    item = get_selected_command()
+    if not item:
         return
+    update_command_status()
 
     command = item.get("command", "").strip()
     parameters = item.get("parameters", "").strip()
@@ -3251,10 +3317,7 @@ def launch_selected_command():
         webbrowser.open(command)
         return
 
-    cmd = f'"{command}"'
-
-    if parameters:
-        cmd += f" {parameters}"
+    cmd = build_command_text(item)
 
     launch_cwd = workdir
 
@@ -3280,10 +3343,19 @@ tree.bind("<Double-1>", lambda e: launch_selected_base())
 history_tree.bind("<<TreeviewSelect>>", lambda e: update_history_status())
 history_tree.bind("<Double-1>", lambda e: launch_selected_base())
 main_notebook.bind("<<NotebookTabChanged>>", update_active_tab_status)
-commands_tree.bind(
-    "<Double-1>",
-    lambda e: launch_selected_command()
-)
+commands_tree.bind("<<TreeviewSelect>>", update_command_status)
+
+
+def on_command_double_click(event):
+    iid = commands_tree.identify_row(event.y)
+    if iid and commands_nodes.get(iid, {}).get("type") == "command":
+        commands_tree.selection_set(iid)
+        commands_tree.focus(iid)
+        launch_selected_command()
+        return "break"
+
+
+commands_tree.bind("<Double-1>", on_command_double_click)
 
 
 
@@ -3337,5 +3409,6 @@ update_sort_headers()
 populate_history_tree()
 populate_commands_tree()
 load_column_widths()
+update_active_tab_status()
 root.protocol("WM_DELETE_WINDOW", on_close)
 root.mainloop()
